@@ -12,7 +12,9 @@ export class MockFaceMatcher implements FaceMatcher {
   constructor(private store: Store) {}
 
   private hit(guestId: string, photo: { id: string; demoFaces?: string[] }) {
-    if (photo.demoFaces) return photo.demoFaces.includes(guestId);
+    // Seeded guests keep the line-up drawn into the sample photos; anyone else
+    // (a live RSVP during a demo) lands in roughly a third of all photos.
+    if (photo.demoFaces && guestId.startsWith("demo-")) return photo.demoFaces.includes(guestId);
     return hashString(`${guestId}:${photo.id}`) % 3 === 0;
   }
 
