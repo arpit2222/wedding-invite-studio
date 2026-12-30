@@ -62,13 +62,23 @@ Turn it on with `FACE_MATCHER=rekognition` and AWS credentials (see `.env.exampl
 | Face matching | mock | AWS Rekognition (`FACE_MATCHER=rekognition`, `AWS_*`) |
 | Dashboard access | open | set `ADMIN_KEY`, then sign in at `/login` |
 
+Step-by-step setup: [docs/going-live.md](docs/going-live.md).
+
 Copy `.env.example` to `.env.local` and fill in only what you use. Keys stay in env files and are never committed. On Vercel, set them in the project settings. The local JSON store needs a writable disk, so a Vercel deploy needs Supabase and R2.
 
 Set `SEED_DEMO=false` in production.
 
+## Uploads and previews
+
+- Every photo gets a 480 px thumbnail and a 1600 px preview. Download gives the original.
+- A photo's id comes from its content, so sending the same file twice never adds it twice. A stopped bulk upload resumes when the same files are chosen again.
+- If face matching fails, the photo or RSVP is still saved, and the dashboard's Photos tab offers **Match again**.
+- Photos the server can't decode (HEIC, mostly) are refused with a message to save them as JPEG.
+
 ## Privacy notes
 
 - Selfies are only stored when the guest ticks consent, are never served publicly, and can be deleted by the guest.
+- Selfies and face data are deleted automatically 90 days after the last function (`FACE_DATA_RETENTION_DAYS`). Guests keep the photos already found for them. Call `/api/maintenance/cleanup` daily so this also happens while nobody visits.
 - A guest's photo page is unlocked by an unguessable token in their link (`?g=…`), also remembered on their phone.
 - Nothing reaches the shared album until the couple approves it. Guests always see photos they appear in unless the couple hides one.
 

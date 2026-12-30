@@ -5,7 +5,7 @@ import DashboardApp from "@/components/dashboard/DashboardApp";
 import Loading from "@/components/Loading";
 import { isAdmin } from "@/lib/auth";
 import { appOrigin } from "@/lib/origin";
-import { dashboardData, fileUrl, getWedding } from "@/lib/weddings";
+import { dashboardData, fileUrl, getWedding, photoUrls } from "@/lib/weddings";
 
 type Props = PageProps<"/dashboard/[slug]">;
 
@@ -52,13 +52,15 @@ async function Content({ params }: Props) {
       }))}
       photos={data.photos.map((p) => ({
         id: p.id,
-        url: fileUrl(p.key),
+        thumb: photoUrls(p).thumb,
         source: p.source,
         status: p.status,
         caption: p.caption ?? "",
         uploaderName: p.uploaderName ?? "",
         matched: data.perPhoto[p.id] ?? 0,
       }))}
+      unmatched={data.unmatched}
+      faceData={data.faceData}
       backends={data.backends}
       urls={urls}
       qrs={{ invite: inviteQr, upload: uploadQr }}

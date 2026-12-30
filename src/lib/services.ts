@@ -9,6 +9,7 @@ import type { FileStorage } from "./files/types";
 import { MockFaceMatcher } from "./faces/mock";
 import { RekognitionFaceMatcher } from "./faces/rekognition";
 import type { FaceMatcher } from "./faces/types";
+import { sweepFaceData } from "./cleanup";
 import { seedDemo } from "./seed";
 
 export interface Services {
@@ -55,5 +56,6 @@ export async function services(): Promise<Services> {
     });
     await g.__wisSeed;
   }
+  void sweepFaceData(g.__wis);
   return g.__wis;
 }

@@ -2,28 +2,49 @@
 
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { uploadMany } from "@/lib/client/upload";
+import { uploadMany, type FailedUpload } from "@/lib/client/upload";
 import type { PhotoStatus, Wedding } from "@/lib/types";
 import type { PhotoRow } from "./types";
 
 const FILTERS = ["all", "pending", "approved", "hidden"] as const;
 
-export default function PhotosPanel({ wedding: w, photos, faces }: { wedding: Wedding; photos: PhotoRow[]; faces: string }) {
+export default function PhotosPanel({ wedding: w, photos, faces, unmatched }: { wedding: Wedding; photos: PhotoRow[]; faces: string; unmatched: number }) {
   const router = useRouter();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<string>("");
+  const [failed, setFailed] = useState<FailedUpload[]>([]);
   const [busy, setBusy] = useState(false);
   const shown = useMemo(() => photos.filter((p) => filter === "all" || p.status === filter), [photos, filter]);
 
-  async function onFiles(list: FileList | null) {
-    if (!list?.length) return;
-    const files = Array.from(list);
+  async function upload(files: File[]) {
+    if (!files.length) return;
     setBusy(true);
+    setFailed([]);
     const r = await uploadMany(w.slug, files, { source: "photographer", uploaderName: w.brand.studioName }, {
-      onProgress: (done, failed) => setProgress(`Uploading ${done + failed} of ${files.length}${failed ? ` (${failed} failed)` : ""}`),
+      onProgress: (n, bad) => setProgress(`Uploading ${n} of ${files.length}${bad ? ` (${bad} failed)` : ""}`),
     });
-    setProgress(`Uploaded ${r.done} photo${r.done === 1 ? "" : "s"}, found ${r.matched} guest face match${r.matched === 1 ? "" : "es"}${r.failed ? `. ${r.failed} failed.` : "."}`);
+    setFailed(r.failed);
+    setProgress(
+      `Uploaded ${r.sent} photo${r.sent === 1 ? "" : "s"}, found ${r.matched} guest face match${r.matched === 1 ? "" : "es"}.` +
+        (r.skipped ? ` ${r.skipped} had already arrived.` : "") +
+        (r.failed.length ? ` ${r.failed.length} failed.` : ""),
+    );
+    setBusy(false);
+    router.refresh();
+  }
+
+  async function rematch() {
+    setBusy(true);
+    let left = unmatched;
+    for (;;) {
+      setProgress(`Matching faces again, ${left} left…`);
+      const res = await fetch(`/api/weddings/${w.slug}/rematch`, { method: "POST" }).catch(() => null);
+      const r = res?.ok ? await res.json() : { fixed: 0, remaining: left };
+      left = r.remaining;
+      if (!left || !r.fixed) break;
+    }
+    setProgress(left ? `Face matching still fails for ${left}. Check the face matching keys, then try again.` : "Face matching is up to date.");
     setBusy(false);
     router.refresh();
   }
@@ -73,10 +94,36 @@ export default function PhotosPanel({ wedding: w, photos, faces }: { wedding: We
           </div>
           <label className={`ml-auto cursor-pointer rounded-lg bg-stone-900 px-5 py-2 text-sm font-medium text-white ${busy ? "pointer-events-none opacity-50" : ""}`}>
             Upload photos
-            <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => onFiles(e.target.files)} />
+            <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []);
+              e.target.value = ""; // so the same photos can be picked again to resume
+              upload(picked);
+            }} />
           </label>
         </div>
         {progress && <p className="mt-3 text-sm text-stone-600">{progress}</p>}
+        {failed.length > 0 && (
+          <div className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-800">
+            <ul className="max-h-40 overflow-y-auto">
+              {failed.map((f, i) => (
+                <li key={i}>
+                  {f.file.name}: {f.reason}.
+                </li>
+              ))}
+            </ul>
+            <button disabled={busy} onClick={() => upload(failed.map((f) => f.file))} className="mt-2 font-medium underline underline-offset-4">
+              Try again
+            </button>
+          </div>
+        )}
+        {unmatched > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            <span>Face matching didn&apos;t finish for {unmatched} photo{unmatched === 1 ? "" : "s"} or selfie{unmatched === 1 ? "" : "s"}. The files are safe.</span>
+            <button disabled={busy} onClick={rematch} className="font-medium underline underline-offset-4">
+              Match again
+            </button>
+          </div>
+        )}
       </section>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -123,7 +170,7 @@ export default function PhotosPanel({ wedding: w, photos, faces }: { wedding: We
             className={`group relative overflow-hidden rounded-xl bg-stone-200 text-left ring-2 ${selected.has(p.id) ? "ring-stone-900" : "ring-transparent"}`}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={p.url} alt={p.caption} loading="lazy" className={`aspect-[3/2] w-full object-cover ${p.status === "hidden" ? "opacity-40" : ""}`} />
+            <img src={p.thumb} alt={p.caption} loading="lazy" className={`aspect-[3/2] w-full object-cover ${p.status === "hidden" ? "opacity-40" : ""}`} />
             <div className="absolute top-2 left-2 flex gap-1">
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${p.status === "approved" ? "bg-green-600 text-white" : p.status === "pending" ? "bg-amber-400 text-black" : "bg-stone-700 text-white"}`}

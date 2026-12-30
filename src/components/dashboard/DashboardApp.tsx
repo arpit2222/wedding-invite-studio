@@ -7,7 +7,7 @@ import Editor from "./Editor";
 import GuestsPanel from "./GuestsPanel";
 import PhotosPanel from "./PhotosPanel";
 import SharePanel from "./SharePanel";
-import type { GuestRow, PhotoRow, ShareUrls } from "./types";
+import type { FaceDataInfo, GuestRow, PhotoRow, ShareUrls } from "./types";
 
 const TABS = ["Invite", "Guests", "Photos", "Share"] as const;
 type Tab = (typeof TABS)[number];
@@ -16,6 +16,8 @@ export default function DashboardApp(props: {
   wedding: Wedding;
   guests: GuestRow[];
   photos: PhotoRow[];
+  unmatched: number;
+  faceData: FaceDataInfo;
   backends: { store: string; files: string; faces: string };
   urls: ShareUrls;
   qrs: { invite: string; upload: string };
@@ -60,10 +62,10 @@ export default function DashboardApp(props: {
           <Editor wedding={w} />
         </div>
         <div hidden={tab !== "Guests"}>
-          <GuestsPanel wedding={w} guests={guests} photosUrl={props.urls.photos} />
+          <GuestsPanel wedding={w} guests={guests} photosUrl={props.urls.photos} faceData={props.faceData} />
         </div>
         <div hidden={tab !== "Photos"}>
-          <PhotosPanel wedding={w} photos={photos} faces={props.backends.faces} />
+          <PhotosPanel wedding={w} photos={photos} faces={props.backends.faces} unmatched={props.unmatched} />
         </div>
         <div hidden={tab !== "Share"}>
           <SharePanel wedding={w} urls={props.urls} qrs={props.qrs} backends={props.backends} />

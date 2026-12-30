@@ -2,13 +2,13 @@
 
 import { waLink } from "@/lib/client/upload";
 import type { Wedding } from "@/lib/types";
-import type { GuestRow } from "./types";
+import type { FaceDataInfo, GuestRow } from "./types";
 
 function csv(rows: (string | number)[][]) {
   return rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
 }
 
-export default function GuestsPanel({ wedding: w, guests, photosUrl }: { wedding: Wedding; guests: GuestRow[]; photosUrl: string }) {
+export default function GuestsPanel({ wedding: w, guests, photosUrl, faceData }: { wedding: Wedding; guests: GuestRow[]; photosUrl: string; faceData: FaceDataInfo }) {
   const coming = guests.filter((g) => g.attending === "yes");
   const heads = coming.reduce((n, g) => n + g.headcount, 0);
   const selfies = guests.filter((g) => g.hasSelfie).length;
@@ -122,6 +122,11 @@ export default function GuestsPanel({ wedding: w, guests, photosUrl }: { wedding
           </div>
         )}
       </div>
+      <p className="text-xs text-stone-500">
+        {faceData.deleted
+          ? "Selfies and face data for this wedding have been deleted. Guests keep the photos already found for them."
+          : `Selfies and face data are deleted automatically ${faceData.days} days after the last function, on ${new Date(faceData.deleteOn).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric", timeZone: w.timeZone })}.`}
+      </p>
       <p className="text-xs text-stone-500">
         The WhatsApp button opens a ready message on your phone. Nothing is sent until you press send in WhatsApp.
       </p>

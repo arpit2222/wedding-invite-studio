@@ -12,10 +12,14 @@ export default function RsvpForm({
   slug,
   functions,
   couple,
+  selfieOpen,
+  retentionDays,
 }: {
   slug: string;
   functions: { id: string; name: string; datetime: string }[];
   couple: string;
+  selfieOpen: boolean;
+  retentionDays: number;
 }) {
   const [attending, setAttending] = useState<"yes" | "no" | "maybe">("yes");
   const [selfie, setSelfie] = useState<Blob | null>(null);
@@ -25,6 +29,7 @@ export default function RsvpForm({
   const [error, setError] = useState("");
   const [done, setDone] = useState<{ guestId: string; consent: boolean; matched: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const submission = useRef("");
 
   async function pick(f: File | undefined) {
     if (!f) return;
@@ -45,10 +50,14 @@ export default function RsvpForm({
       fd.set("selfie", selfie, "selfie.jpg");
       fd.set("consent", "yes");
     }
-    const res = await fetch(`/api/weddings/${slug}/rsvp`, { method: "POST", body: fd });
-    const json = await res.json().catch(() => ({}));
+    // The same id on every try, so a retry after a dropped connection doesn't add a second reply.
+    submission.current ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    fd.set("submissionId", submission.current);
+    fd.set("guestId", localStorage.getItem(guestKey(slug)) ?? "");
+    const res = await fetch(`/api/weddings/${slug}/rsvp`, { method: "POST", body: fd }).catch(() => null);
+    const json = (await res?.json().catch(() => null)) ?? {};
     setBusy(false);
-    if (!res.ok) return setError(json.error ?? "Something went wrong. Please try again.");
+    if (!res?.ok) return setError(json.error ?? "Something went wrong. Please try again.");
     localStorage.setItem(guestKey(slug), json.guestId);
     setDone(json);
   }
@@ -72,8 +81,9 @@ export default function RsvpForm({
           </>
         ) : (
           <p className="opacity-85">
-            You skipped the selfie, so you&apos;ll see the shared album but not a personal set. You can RSVP again with a selfie any
-            time.
+            {selfieOpen
+              ? "You skipped the selfie, so you'll see the shared album but not a personal set. You can RSVP again with a selfie any time."
+              : "You can see the wedding photos in the shared album."}
           </p>
         )}
       </div>
@@ -134,7 +144,7 @@ export default function RsvpForm({
 
       <textarea name="message" rows={2} placeholder={`A note for ${couple} (optional)`} className={field} />
 
-      <section className="rounded-2xl border border-white/20 p-4">
+      {selfieOpen && <section className="rounded-2xl border border-white/20 p-4">
         <p className="font-semibold">Get your wedding photos</p>
         <p className="mt-1 text-sm opacity-75">
           Add a selfie and we&apos;ll find every photo you&apos;re in. Only you see your personal set.
@@ -156,12 +166,12 @@ export default function RsvpForm({
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--accent)]" />
             <span className="opacity-85">
               I agree that my selfie is used only to find my photos from this wedding. It&apos;s never shown to anyone, and I can
-              delete it from my photos page at any time.
+              delete it from my photos page at any time. It&apos;s deleted automatically {retentionDays} days after the wedding.
             </span>
           </label>
         )}
         {selfie && !consent && <p className="mt-2 text-xs opacity-60">Without this tick your selfie stays on your phone.</p>}
-      </section>
+      </section>}
 
       {error && <p className="rounded-lg bg-red-500/20 p-3 text-sm">{error}</p>}
       <button disabled={busy} className="w-full rounded-full bg-[var(--accent)] py-4 text-lg font-semibold text-[var(--on-accent)] disabled:opacity-50">
