@@ -16,11 +16,12 @@ export class SupabaseStore implements Store {
   }
 
   private async rows<T>(table: string, filter: Record<string, string>): Promise<T[]> {
-    let q = this.sb.from(table).select("data");
-    for (const [k, v] of Object.entries(filter)) q = q.eq(k, v);
-    const { data, error } = await q;
-    if (error) throw error;
-    return (data ?? []).map((r: { data: T }) => r.data);
+    const rows = await allPages<{ data: T }>((from, to) => {
+      let q = this.sb.from(table).select("data");
+      for (const [k, v] of Object.entries(filter)) q = q.eq(k, v);
+      return q.order("id").range(from, to);
+    });
+    return rows.map((r) => r.data);
   }
 
   async listWeddings() {
@@ -73,17 +74,16 @@ export class SupabaseStore implements Store {
   }
 
   async listMatches(weddingId: string) {
-    const { data, error } = await this.sb
-      .from("face_matches")
-      .select("wedding_id, photo_id, guest_id, similarity")
-      .eq("wedding_id", weddingId);
-    if (error) throw error;
-    return (data ?? []).map((r) => ({
-      weddingId: r.wedding_id,
-      photoId: r.photo_id,
-      guestId: r.guest_id,
-      similarity: r.similarity,
-    }));
+    const rows = await allPages<{ wedding_id: string; photo_id: string; guest_id: string; similarity: number }>((from, to) =>
+      this.sb
+        .from("face_matches")
+        .select("wedding_id, photo_id, guest_id, similarity")
+        .eq("wedding_id", weddingId)
+        .order("photo_id")
+        .order("guest_id")
+        .range(from, to),
+    );
+    return rows.map((r) => ({ weddingId: r.wedding_id, photoId: r.photo_id, guestId: r.guest_id, similarity: r.similarity }));
   }
   async addMatches(matches: FaceMatch[]) {
     if (!matches.length) return;
@@ -103,5 +103,19 @@ export class SupabaseStore implements Store {
     if (by.photoId) q = q.eq("photo_id", by.photoId);
     const { error } = await q;
     if (error) throw error;
+  }
+}
+
+const PAGE = 1000;
+
+/** Supabase caps the rows in one response, so read long lists in pages until one comes back empty. */
+async function allPages<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>): Promise<T[]> {
+  const out: T[] = [];
+  for (;;) {
+    const { data, error } = await page(out.length, out.length + PAGE - 1);
+    if (error) throw error;
+    const rows = (data ?? []) as T[];
+    out.push(...rows);
+    if (!rows.length) return out;
   }
 }

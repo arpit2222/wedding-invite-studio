@@ -18,9 +18,11 @@ export async function POST(req: Request, ctx: RouteContext<"/api/weddings/[slug]
         functionIds: form.getAll("functionIds").map(String),
         message: String(form.get("message") ?? ""),
         consent: form.get("consent") === "yes",
+        guestId: String(form.get("guestId") ?? ""),
+        submissionId: String(form.get("submissionId") ?? ""),
       },
       selfie,
     );
-    return Response.json({ guestId: guest.id, consent: guest.consent, matched }, { status: 201 });
+    return Response.json({ guestId: guest.id, consent: guest.consent && !!guest.selfieKey, matched }, { status: 201 });
   });
 }

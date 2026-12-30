@@ -49,9 +49,14 @@ export interface Wedding {
   brand: Brand;
   /** Secret that lets a photographer bulk-upload without the couple's dashboard */
   photographerKey: string;
+  /** Set once selfies and face data were deleted after the retention period */
+  faceDataDeletedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
+
+/** Where face matching stands; missing means done (records from before this field). */
+export type MatchState = "pending" | "done" | "failed" | "skipped";
 
 export type Attending = "yes" | "no" | "maybe";
 
@@ -68,6 +73,9 @@ export interface Guest {
   selfieKey?: string;
   consent: boolean;
   consentAt?: string;
+  matchState?: MatchState;
+  /** Sent by the form, so pressing Send again after an error doesn't add a second reply */
+  submissionId?: string;
   createdAt: string;
 }
 
@@ -79,6 +87,10 @@ export interface Photo {
   weddingId: string;
   key: string;
   contentType: string;
+  /** Small JPEG for grids and a screen-size JPEG for viewing; missing on seeded photos */
+  thumbKey?: string;
+  previewKey?: string;
+  matchState?: MatchState;
   source: PhotoSource;
   status: PhotoStatus;
   uploaderName?: string;

@@ -1,8 +1,11 @@
 import "server-only";
+import { createHash } from "crypto";
 import { newId, slugify } from "./ids";
+import { makePreviews } from "./media";
+import { faceDataDeleteAt, faceDataExpired, lastEvent, retentionDays } from "./retention";
 import { services } from "./services";
 import { isThemeId } from "./themes";
-import type { Attending, Guest, Photo, PhotoSource, PhotoStatus, Wedding, WeddingFunction } from "./types";
+import type { Attending, Guest, MatchState, Photo, PhotoSource, PhotoStatus, Wedding, WeddingFunction } from "./types";
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
@@ -107,6 +110,8 @@ export async function updateWedding(slug: string, body: Record<string, unknown>)
     updatedAt: new Date().toISOString(),
   };
   next.functions.sort((x, y) => x.datetime.localeCompare(y.datetime));
+  // A wedding moved to a later date collects selfies again, so it needs a new cleanup.
+  if (!faceDataExpired(next)) next.faceDataDeletedAt = undefined;
   await store.saveWedding(next);
   return next;
 }
@@ -134,16 +139,22 @@ export async function submitRsvp(
     functionIds: string[];
     message?: string;
     consent: boolean;
+    /** This phone's earlier reply, if any */
+    guestId?: string;
+    submissionId?: string;
   },
   selfie: UploadedFile | null,
 ) {
   const name = str(input.name, 80);
   if (!name) throw new UserError("Please add your name");
-  const { store, files, faces } = await services();
+  const { store, files } = await services();
   const now = new Date().toISOString();
   const attending: Attending = input.attending === "no" || input.attending === "maybe" ? input.attending : "yes";
+  const submissionId = str(input.submissionId, 64) || undefined;
+  const before = await earlierReply(w, name, input.guestId, submissionId);
   const guest: Guest = {
-    id: newId(16),
+    ...before,
+    id: before?.id ?? newId(16),
     weddingId: w.id,
     name,
     phone: str(input.phone, 20).replace(/[^\d+]/g, ""),
@@ -151,47 +162,151 @@ export async function submitRsvp(
     headcount: Math.min(20, Math.max(0, Math.round(Number(input.headcount) || 1))),
     functionIds: input.functionIds.filter((id) => w.functions.some((f) => f.id === id)),
     message: str(input.message, 500),
-    consent: !!(input.consent && selfie),
-    createdAt: now,
+    consent: before?.consent ?? false,
+    submissionId,
+    createdAt: before?.createdAt ?? now,
   };
 
-  let matched = 0;
   // The selfie is only stored, and only searched, when the guest ticked consent.
-  if (selfie && input.consent) {
-    guest.selfieKey = `weddings/${w.id}/selfies/${guest.id}.${EXT[selfie.type] ?? "jpg"}`;
-    guest.consentAt = now;
-    await files.put(guest.selfieKey, selfie.body, selfie.type);
+  if (!selfie || !input.consent || faceDataExpired(w)) {
     await store.saveGuest(guest);
-    const hits = await faces.indexGuestSelfie(w.id, guest.id, selfie.body, selfie.type);
-    await store.addMatches(hits.map((h) => ({ weddingId: w.id, photoId: h.photoId, guestId: guest.id, similarity: h.similarity })));
-    matched = hits.length;
-  } else {
-    await store.saveGuest(guest);
+    return { guest, matched: 0 };
   }
+  if (before?.selfieKey) await store.removeMatches(w.id, { guestId: guest.id });
+  guest.selfieKey = `weddings/${w.id}/selfies/${guest.id}.${EXT[selfie.type] ?? "jpg"}`;
+  guest.consent = true;
+  guest.consentAt = now;
+  guest.matchState = "pending";
+  await files.put(guest.selfieKey, selfie.body, selfie.type);
+  await store.saveGuest(guest);
+  if (before?.selfieKey && before.selfieKey !== guest.selfieKey) await files.remove(before.selfieKey);
+  const { matched } = await matchGuest(w, guest, selfie, !!before?.selfieKey);
   return { guest, matched };
 }
 
+/** A repeat of the same submission, or the same person replying again from the same phone. */
+async function earlierReply(w: Wedding, name: string, guestId?: string, submissionId?: string) {
+  const { store } = await services();
+  if (submissionId) {
+    const same = (await store.listGuests(w.id)).find((g) => g.submissionId === submissionId);
+    if (same) return same;
+  }
+  const g = guestId ? await store.getGuest(w.id, guestId) : null;
+  // One phone often replies for the whole family, so a different name is a new guest.
+  return g && g.name.toLowerCase() === name.toLowerCase() ? g : null;
+}
+
+type MatchResult = { matched: number; matching: MatchState };
+
+async function matchGuest(w: Wedding, guest: Guest, selfie: UploadedFile, again: boolean): Promise<MatchResult> {
+  const { store, faces } = await services();
+  let result: MatchResult;
+  try {
+    // Clears the previous selfie's face, or what a half-finished attempt left behind.
+    if (again) await faces.removeGuest(w.id, guest.id);
+    const hits = await faces.indexGuestSelfie(w.id, guest.id, selfie.body, selfie.type);
+    await store.addMatches(hits.map((h) => ({ weddingId: w.id, photoId: h.photoId, guestId: guest.id, similarity: h.similarity })));
+    result = { matched: hits.length, matching: "done" };
+  } catch (e) {
+    console.error(`Face matching failed for guest ${guest.id}`, e);
+    result = { matched: 0, matching: "failed" };
+  }
+  const latest = await store.getGuest(w.id, guest.id);
+  if (latest) await store.saveGuest({ ...latest, matchState: result.matching });
+  return result;
+}
+
+async function matchPhoto(w: Wedding, photoId: string, file: UploadedFile, again: boolean): Promise<MatchResult> {
+  const { store, faces } = await services();
+  let result: MatchResult;
+  if (faceDataExpired(w)) {
+    result = { matched: 0, matching: "skipped" };
+  } else {
+    try {
+      // A half-finished attempt may have left faces behind.
+      if (again) await faces.removePhoto(w.id, photoId);
+      const hits = await faces.indexPhoto(w.id, photoId, file.body, file.type);
+      await store.addMatches(hits.map((h) => ({ weddingId: w.id, photoId, guestId: h.guestId, similarity: h.similarity })));
+      result = { matched: hits.length, matching: "done" };
+    } catch (e) {
+      console.error(`Face matching failed for photo ${photoId}`, e);
+      result = { matched: 0, matching: "failed" };
+    }
+  }
+  // Read again: the couple may have approved or hidden it meanwhile.
+  const latest = await store.getPhoto(w.id, photoId);
+  if (latest) await store.savePhoto({ ...latest, matchState: result.matching });
+  return result;
+}
+
+const unmatched = (x: { matchState?: MatchState }) => x.matchState === "failed" || x.matchState === "pending";
+
+/** The id comes from the file's content, so sending the same photo twice can't add it twice. */
+function photoIdFor(w: Wedding, source: PhotoSource, sha256: string) {
+  return createHash("sha256").update(`${w.id}:${source}:${sha256}`).digest("hex").slice(0, 24);
+}
+
+/** Lets an interrupted bulk upload skip files that already arrived. */
+export async function photoArrived(w: Wedding, source: PhotoSource, sha256: string) {
+  const { store } = await services();
+  const p = await store.getPhoto(w.id, photoIdFor(w, source, sha256));
+  return !!p && !unmatched(p);
+}
+
 export async function uploadPhoto(w: Wedding, file: UploadedFile, source: PhotoSource, uploaderName?: string) {
-  const { store, files, faces } = await services();
-  const id = newId(14);
+  const { store, files } = await services();
+  const id = photoIdFor(w, source, createHash("sha256").update(file.body).digest("hex"));
   const folder = source === "story" ? "story" : "photos";
+  const base = `weddings/${w.id}/${folder}/${id}`;
+  const existing = source === "story" ? null : await store.getPhoto(w.id, id);
+  if (existing) {
+    if (!unmatched(existing)) return { photo: existing, matched: 0, matching: existing.matchState ?? "done", duplicate: true };
+    return { photo: existing, duplicate: true, ...(await matchPhoto(w, id, file, true)) };
+  }
+
+  const previews = await makePreviews(file.body);
+  if (!previews) throw new UserError("That photo couldn't be read. If it's HEIC, save it as JPEG and try again");
   const photo: Photo = {
     id,
     weddingId: w.id,
-    key: `weddings/${w.id}/${folder}/${id}.${EXT[file.type] ?? "jpg"}`,
+    key: `${base}.${EXT[file.type] ?? "jpg"}`,
     contentType: file.type,
     source,
     // Nothing reaches the shared album until the couple approves it.
     status: "pending",
     uploaderName: str(uploaderName, 60) || undefined,
+    matchState: "pending",
     createdAt: new Date().toISOString(),
   };
   await files.put(photo.key, file.body, file.type);
-  if (source === "story") return { photo, matched: 0 };
+  if (source === "story") return { photo, matched: 0, matching: "skipped" as MatchState, duplicate: false };
+  photo.thumbKey = `${base}-thumb.jpg`;
+  photo.previewKey = `${base}-preview.jpg`;
+  await files.put(photo.thumbKey, previews.thumb, "image/jpeg");
+  await files.put(photo.previewKey, previews.preview, "image/jpeg");
   await store.savePhoto(photo);
-  const hits = await faces.indexPhoto(w.id, id, file.body, file.type);
-  await store.addMatches(hits.map((h) => ({ weddingId: w.id, photoId: id, guestId: h.guestId, similarity: h.similarity })));
-  return { photo, matched: hits.length };
+  return { photo, duplicate: false, ...(await matchPhoto(w, id, file, false)) };
+}
+
+/** Works through failed matches a few at a time; the dashboard calls it until nothing is left or nothing improves. */
+export async function retryMatching(w: Wedding, batch = 5) {
+  const { store, files } = await services();
+  const [guests, photos] = await Promise.all([store.listGuests(w.id), store.listPhotos(w.id)]);
+  const todoGuests = guests.filter((g) => g.selfieKey && unmatched(g));
+  const todoPhotos = photos.filter(unmatched);
+  let fixed = 0;
+  let tried = 0;
+  for (const g of todoGuests.slice(0, batch)) {
+    tried++;
+    const f = await files.get(g.selfieKey!);
+    if (!f) continue;
+    if ((await matchGuest(w, g, { body: f.body, type: f.contentType }, true)).matching === "done") fixed++;
+  }
+  for (const p of todoPhotos.slice(0, batch - tried)) {
+    const f = await files.get(p.key);
+    if (f && (await matchPhoto(w, p.id, { body: f.body, type: f.contentType }, true)).matching !== "failed") fixed++;
+  }
+  return { fixed, remaining: todoGuests.length + todoPhotos.length - fixed };
 }
 
 export async function setPhotoStatus(w: Wedding, photoIds: string[], status: PhotoStatus) {
@@ -208,7 +323,7 @@ export async function deletePhoto(w: Wedding, photoId: string) {
   if (!p) return;
   await faces.removePhoto(w.id, photoId);
   await store.deletePhoto(w.id, photoId);
-  await files.remove(p.key);
+  await Promise.all([p.key, p.thumbKey, p.previewKey].map((k) => k && files.remove(k)));
 }
 
 export async function guestPhotos(w: Wedding, guestId: string) {
@@ -223,9 +338,14 @@ export async function guestPhotos(w: Wedding, guestId: string) {
   };
 }
 
-export async function commonAlbum(w: Wedding) {
+export type AlbumStage = "before" | "waiting" | "ready";
+
+/** The shared album, and whether guests are still waiting for the photographer's photos. */
+export async function commonAlbum(w: Wedding): Promise<{ album: Photo[]; stage: AlbumStage }> {
   const { store } = await services();
-  return (await store.listPhotos(w.id)).filter((p) => p.status === "approved").sort(byDate);
+  const photos = await store.listPhotos(w.id);
+  const stage = photos.some((p) => p.source === "photographer") ? "ready" : Date.now() < lastEvent(w) ? "before" : "waiting";
+  return { album: photos.filter((p) => p.status === "approved").sort(byDate), stage };
 }
 
 /** Guest withdraws consent: selfie file, face data and matches all go. */
@@ -236,7 +356,7 @@ export async function removeSelfie(w: Wedding, guestId: string) {
   await faces.removeGuest(w.id, guestId);
   await store.removeMatches(w.id, { guestId });
   if (g.selfieKey) await files.remove(g.selfieKey);
-  await store.saveGuest({ ...g, selfieKey: undefined, consent: false, consentAt: undefined });
+  await store.saveGuest({ ...g, selfieKey: undefined, consent: false, consentAt: undefined, matchState: undefined });
   return true;
 }
 
@@ -258,6 +378,12 @@ export async function dashboardData(w: Wedding) {
     photos: photos.sort(byDate),
     perGuest,
     perPhoto,
+    unmatched: guests.filter((g) => g.selfieKey && unmatched(g)).length + photos.filter(unmatched).length,
+    faceData: {
+      days: retentionDays(),
+      deleteOn: new Date(faceDataDeleteAt(w)).toISOString(),
+      deleted: !!w.faceDataDeletedAt,
+    },
     backends: { store: store.name, files: files.name, faces: faces.name },
   };
 }
@@ -268,4 +394,9 @@ function byDate(a: Photo, b: Photo) {
 
 export function fileUrl(key: string) {
   return `/api/files/${key}`;
+}
+
+/** Links for one photo: small for grids, screen-size for viewing, original for download. */
+export function photoUrls(p: Photo) {
+  return { url: fileUrl(p.key), thumb: fileUrl(p.thumbKey ?? p.key), preview: fileUrl(p.previewKey ?? p.key) };
 }

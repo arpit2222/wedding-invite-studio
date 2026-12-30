@@ -14,9 +14,15 @@ export interface GuestRow {
   createdAt: string;
 }
 
+export interface FaceDataInfo {
+  days: number;
+  deleteOn: string;
+  deleted: boolean;
+}
+
 export interface PhotoRow {
   id: string;
-  url: string;
+  thumb: string;
   source: PhotoSource;
   status: PhotoStatus;
   caption: string;
